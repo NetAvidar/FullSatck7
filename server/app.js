@@ -31,7 +31,6 @@ app.get('/api/test-db', (req, res) => {
   });
 });
 
-
 // נתיב הרשמה למערכת
 app.post('/api/register', (req, res) => {
   const { firstName, lastName, email, password, userType } = req.body;
@@ -89,6 +88,304 @@ app.post('/api/register', (req, res) => {
           name: `${firstName} ${lastName}`,
           type: userTypeValue
         }
+      });
+    });
+  });
+});
+
+// נתיב לקבלת אירועים של מארגן ספציפי
+app.get('/api/organizer/:organizerId/events', (req, res) => {
+  const { organizerId } = req.params;
+  
+  console.log('מבקש אירועים של מארגן:', organizerId);
+  
+  // בדיקה שה-organizerId הוא מספר
+  if (!organizerId || isNaN(organizerId)) {
+    return res.status(400).json({ 
+      error: 'מזהה מארגן לא תקין',
+      message: 'נדרש מזהה מארגן תקין' 
+    });
+  }
+  
+  const query = `
+    SELECT 
+      e.event_id,
+      e.title,
+      e.description,
+      e.category,
+      e.event_date,
+      e.event_time,
+      e.price,
+      e.current_attendees,
+      e.max_attendees,
+      e.event_image,
+      e.created_at,
+      CASE 
+        WHEN e.event_date < CURDATE() THEN 'past'
+        ELSE 'active' 
+      END as status,
+      v.name as venue_name,
+      v.address as venue_address,
+      COUNT(b.booking_id) as total_bookings
+    FROM events e
+    JOIN venues v ON e.venue_id = v.venue_id
+    LEFT JOIN bookings b ON e.event_id = b.event_id
+    WHERE e.organizer_id = ?
+    GROUP BY e.event_id
+    ORDER BY e.event_date DESC
+  `;
+  
+  db.query(query, [organizerId], (err, results) => {
+    if (err) {
+      console.error('שגיאה בשליפת אירועי מארגן:', err);
+      return res.status(500).json({ error: 'שגיאה במערכת' });
+    }
+    
+    console.log(`נמצאו ${results.length} אירועים עבור המארגן`);
+    res.json(results);
+  });
+});
+
+// נתיב לביטול אירוע
+app.put('/api/events/:eventId/cancel', (req, res) => {
+  const { eventId } = req.params;
+  
+  console.log('בקשת ביטול אירוע:', eventId);
+  
+  // בדיקה שה-eventId הוא מספר
+  if (!eventId || isNaN(eventId)) {
+    return res.status(400).json({ 
+      error: 'מזהה אירוע לא תקין',
+      message: 'נדרש מזהה אירוע תקין' 
+    });
+  }
+  
+  // בדיקה שהאירוע קיים ובעתיד
+  const checkEventQuery = `
+    SELECT event_id, title, event_date, current_attendees, organizer_id
+    FROM events 
+    WHERE event_id = ? AND event_date >= CURDATE()
+  `;
+  
+  db.query(checkEventQuery, [eventId], (err, eventResults) => {
+    if (err) {
+      console.error('שגיאה בבדיקת אירוע:', err);
+      return res.status(500).json({ error: 'שגיאה במערכת' });
+    }
+    
+    if (eventResults.length === 0) {
+      return res.status(404).json({ 
+        error: 'אירוע לא נמצא',
+        message: 'האירוע לא קיים או כבר עבר' 
+      });
+    }
+    
+    const event = eventResults[0];
+    
+    // עדכון סטטוס האירוע לבוטל
+    const updateEventQuery = `
+      UPDATE events 
+      SET status = 'cancelled'
+      WHERE event_id = ?
+    `;
+    
+    db.query(updateEventQuery, [eventId], (updateErr, updateResult) => {
+      if (updateErr) {
+        console.error('שגיאה בביטול אירוע:', updateErr);
+        return res.status(500).json({ error: 'שגיאה במערכת' });
+      }
+      
+      console.log(`אירוע ${eventId} בוטל בהצלחה`);
+      
+      // TODO: בעתיד - החזרת תשלומים למשתתפים
+      
+      res.json({
+        success: true,
+        message: 'האירוע בוטל בהצלחה',
+        data: {
+          eventId: eventId,
+          title: event.title,
+          affectedAttendees: event.current_attendees
+        }
+      });
+    });
+  });
+});
+
+// נתיב לקבלת הזמנות משתמש ספציפי
+app.get('/api/user/:userId/bookings', (req, res) => {
+  const { userId } = req.params;
+  
+  console.log('מבקש הזמנות עבור משתמש:', userId);
+  
+  // בדיקה שה-userId הוא מספר
+  if (!userId || isNaN(userId)) {
+    return res.status(400).json({ 
+      error: 'מזהה משתמש לא תקין',
+      message: 'נדרש מזהה משתמש תקין' 
+    });
+  }
+  
+  const query = `
+    SELECT 
+      b.booking_id,
+      b.quantity,
+      b.total_price,
+      b.booking_date,
+      e.event_id,
+      e.title as event_title,
+      e.description as event_description,
+      e.event_date,
+      e.event_time,
+      e.category,
+      v.name as venue_name,
+      v.address as venue_address,
+      CONCAT(u.first_name, ' ', u.last_name) as organizer_name
+    FROM bookings b
+    JOIN events e ON b.event_id = e.event_id
+    JOIN venues v ON e.venue_id = v.venue_id
+    JOIN users u ON e.organizer_id = u.user_id
+    WHERE b.user_id = ?
+    ORDER BY e.event_date ASC
+  `;
+  
+  db.query(query, [userId], (err, results) => {
+    if (err) {
+      console.error('שגיאה בשליפת הזמנות:', err);
+      return res.status(500).json({ error: 'שגיאה במערכת' });
+    }
+    
+    console.log(`נמצאו ${results.length} הזמנות עבור המשתמש`);
+    res.json(results);
+  });
+});
+
+// נתיב לקבלת רשימת מקומות
+app.get('/api/venues', (req, res) => {
+  console.log('מבקש רשימת מקומות');
+  
+  const query = `
+    SELECT 
+      venue_id,
+      name,
+      address,
+      max_capacity,
+      venue_image
+    FROM venues
+    ORDER BY name ASC
+  `;
+  
+  db.query(query, (err, results) => {
+    if (err) {
+      console.error('שגיאה בשליפת מקומות:', err);
+      return res.status(500).json({ error: 'שגיאה במערכת' });
+    }
+    
+    console.log(`נמצאו ${results.length} מקומות`);
+    res.json(results);
+  });
+});
+
+// נתיב ליצירת אירוע חדש
+app.post('/api/events', (req, res) => {
+  const { 
+    title, description, category, eventDate, eventTime, 
+    price, maxAttendees, venueId, organizerId 
+  } = req.body;
+  
+  console.log('בקשת יצירת אירוע:', { title, organizerId, venueId });
+  
+  // בדיקות בסיסיות
+  if (!title || !description || !category || !eventDate || !eventTime || 
+      !maxAttendees || !venueId || !organizerId) {
+    return res.status(400).json({ 
+      error: 'נתונים חסרים',
+      message: 'נא למלא את כל השדות החובה' 
+    });
+  }
+  
+  // בדיקת תאריך בעתיד
+  const eventDateTime = new Date(`${eventDate}T${eventTime}`);
+  if (eventDateTime <= new Date()) {
+    return res.status(400).json({ 
+      error: 'תאריך לא תקין',
+      message: 'האירוע חייב להיות בעתיד' 
+    });
+  }
+  
+  // בדיקת מארגן קיים
+  const checkOrganizerQuery = 'SELECT user_id, user_type FROM users WHERE user_id = ? AND user_type = "organizer"';
+  
+  db.query(checkOrganizerQuery, [organizerId], (err, organizerResults) => {
+    if (err) {
+      console.error('שגיאה בבדיקת מארגן:', err);
+      return res.status(500).json({ error: 'שגיאה במערכת' });
+    }
+    
+    if (organizerResults.length === 0) {
+      return res.status(403).json({ 
+        error: 'אין הרשאה',
+        message: 'רק מארגנים יכולים ליצור אירועים' 
+      });
+    }
+    
+    // בדיקת מקום קיים
+    const checkVenueQuery = 'SELECT venue_id, max_capacity FROM venues WHERE venue_id = ?';
+    
+    db.query(checkVenueQuery, [venueId], (venueErr, venueResults) => {
+      if (venueErr) {
+        console.error('שגיאה בבדיקת מקום:', venueErr);
+        return res.status(500).json({ error: 'שגיאה במערכת' });
+      }
+      
+      if (venueResults.length === 0) {
+        return res.status(400).json({ 
+          error: 'מקום לא קיים',
+          message: 'המקום שנבחר לא קיים במערכת' 
+        });
+      }
+      
+      const venue = venueResults[0];
+      
+      // בדיקה שמספר המשתתפים לא חורג מקיבולת המקום
+      if (parseInt(maxAttendees) > venue.max_capacity) {
+        return res.status(400).json({ 
+          error: 'חריגה מקיבולת',
+          message: `המקום מכיל עד ${venue.max_capacity} איש בלבד` 
+        });
+      }
+      
+      // יצירת האירוע
+      const insertEventQuery = `
+        INSERT INTO events (
+          organizer_id, venue_id, title, description, category, 
+          event_date, event_time, price, max_attendees, current_attendees, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NOW())
+      `;
+      
+      const finalPrice = parseFloat(price) || 0;
+      
+      db.query(insertEventQuery, [
+        organizerId, venueId, title, description, category, 
+        eventDate, eventTime, finalPrice, maxAttendees
+      ], (insertErr, result) => {
+        if (insertErr) {
+          console.error('שגיאה ביצירת אירוע:', insertErr);
+          return res.status(500).json({ error: 'שגיאה במערכת' });
+        }
+        
+        console.log(`אירוע חדש נוצר בהצלחה: ${result.insertId}`);
+        
+        res.status(201).json({
+          success: true,
+          message: 'האירוע נוצר בהצלחה!',
+          data: {
+            eventId: result.insertId,
+            title: title,
+            eventDate: eventDate,
+            eventTime: eventTime
+          }
+        });
       });
     });
   });
@@ -236,16 +533,14 @@ app.get('/api/events/:eventId', (req, res) => {
   });
 });
 
-
-
 // נתיב הזמנת כרטיסים
 app.post('/api/bookings', (req, res) => {
-  const { eventId, quantity, totalPrice } = req.body;
+  const { eventId, quantity, totalPrice, userId } = req.body;
   
-  // זמני - נשתמש במשתמש קבוע (אחר כך נשלוף מה-token)
-  const userId = 2; // Sara Levi
+  // אם לא הגיע userId מהקלייט - השתמש ברירת מחדל
+  const finalUserId = userId || 2;
   
-  console.log('בקשת הזמנה:', { userId, eventId, quantity, totalPrice });
+  console.log('בקשת הזמנה:', { userId: finalUserId, eventId, quantity, totalPrice });
   
   // בדיקות בסיסיות
   if (!eventId || !quantity || quantity <= 0) {
@@ -301,7 +596,7 @@ app.post('/api/bookings', (req, res) => {
       VALUES (?, ?, ?, ?, NOW())
     `;
     
-    db.query(insertBookingQuery, [userId, eventId, quantity, totalPrice], (insertErr, bookingResult) => {
+    db.query(insertBookingQuery, [finalUserId, eventId, quantity, totalPrice], (insertErr, bookingResult) => {
       if (insertErr) {
         console.error('שגיאה ביצירת הזמנה:', insertErr);
         return res.status(500).json({ error: 'שגיאה במערכת' });
@@ -340,51 +635,6 @@ app.post('/api/bookings', (req, res) => {
   });
 });
 
-
-
-// נתיב לקבלת הזמנות המשתמש
-app.get('/api/user/bookings', (req, res) => {
-  // זמני - נשתמש במשתמש קבוע (אחר כך נשלוף מה-token)
-  const userId = 2; // Sara Levi
-  
-  console.log('מבקש הזמנות עבור משתמש:', userId);
-  
-  const query = `
-    SELECT 
-      b.booking_id,
-      b.quantity,
-      b.total_price,
-      b.booking_date,
-      e.event_id,
-      e.title as event_title,
-      e.description as event_description,
-      e.event_date,
-      e.event_time,
-      e.category,
-      v.name as venue_name,
-      v.address as venue_address,
-      CONCAT(u.first_name, ' ', u.last_name) as organizer_name
-    FROM bookings b
-    JOIN events e ON b.event_id = e.event_id
-    JOIN venues v ON e.venue_id = v.venue_id
-    JOIN users u ON e.organizer_id = u.user_id
-    WHERE b.user_id = ?
-    ORDER BY e.event_date ASC
-  `;
-  
-  db.query(query, [userId], (err, results) => {
-    if (err) {
-      console.error('שגיאה בשליפת הזמנות:', err);
-      return res.status(500).json({ error: 'שגיאה במערכת' });
-    }
-    
-    console.log(`נמצאו ${results.length} הזמנות עבור המשתמש`);
-    res.json(results);
-  });
-});
-
-
-
 // הפעלת השרת
 app.listen(PORT, () => {
   console.log(`🚀 Server running on http://localhost:${PORT}`);
@@ -392,5 +642,3 @@ app.listen(PORT, () => {
   console.log(`🎉 Events API: http://localhost:${PORT}/api/events`);
   console.log(`🔐 Login API: http://localhost:${PORT}/api/login`);
 });
-
-//////
